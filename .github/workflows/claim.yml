@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: switched-token-claim
+  group: switched-token-account
   cancel-in-progress: false
 
 jobs:
@@ -27,13 +27,26 @@ jobs:
 
       - run: npm ci
 
-      - name: Ensure xvfb and a Chrome/Chromium binary
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        continue-on-error: true
+        with:
+          chrome-version: stable
+
+      - name: Export Chrome path
+        run: |
+          if [ -n "${{ steps.chrome.outputs.chrome-path }}" ]; then
+            echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ensure xvfb
         run: |
           if ! command -v xvfb-run >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y xvfb
           fi
-          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
+          if [ -z "${CHROME_PATH:-}" ] && ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
             echo "No Chrome/Chromium binary found" >&2
             exit 1
           fi
@@ -45,4 +58,23 @@ jobs:
           PROVIDERS: streak,adfocus,cuty
           MAX_ADFOCUS: '4'
           MAX_CUTY: '2'
-        run: xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot.log
+
+      - name: Summarize
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK }}
+        run: |
+          {
+            echo '## Daily Cloud Token claim'
+            echo '```'
+            grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${WEBHOOK_URL:-}" ]; then
+            text="$(grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null | tail -8 | tr '\n' ' ')"
+            payload="$(jq -n --arg text "$text" '{content:$text}')"
+            curl -fsS --max-time 15 -X POST -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK_URL" || true
+          fi

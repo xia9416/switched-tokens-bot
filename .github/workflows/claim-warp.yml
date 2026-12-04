@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: switched-token-warp
+  group: switched-token-account
   cancel-in-progress: false
 
 jobs:
@@ -31,62 +31,136 @@ jobs:
 
       - run: npm ci
 
-      - name: Ensure xvfb and a Chrome/Chromium binary
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        continue-on-error: true
+        with:
+          chrome-version: stable
+
+      - name: Export Chrome path
+        run: |
+          if [ -n "${{ steps.chrome.outputs.chrome-path }}" ]; then
+            echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ensure xvfb
         run: |
           if ! command -v xvfb-run >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y xvfb
           fi
-          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
+          if [ -z "${CHROME_PATH:-}" ] && ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
             echo "No Chrome/Chromium binary found" >&2
             exit 1
           fi
 
+      - name: Restore cached WARP package
+        uses: actions/cache@v4
+        with:
+          path: /tmp/cloudflare-warp-cache
+          key: warp-deb-${{ github.run_id }}
+          restore-keys: |
+            warp-deb-
+
       - name: Setup official Cloudflare WARP
         run: |
           set -euo pipefail
+
+          echo "== Fix DNS before downloading WARP =="
+          sudo systemctl stop systemd-resolved 2>/dev/null || true
+          sudo systemctl disable systemd-resolved 2>/dev/null || true
+          sudo rm -f /etc/resolv.conf
+          printf '%s\n' 'nameserver 1.1.1.1' 'nameserver 2606:4700:4700::1111' 'nameserver 8.8.8.8' | sudo tee /etc/resolv.conf >/dev/null
+          getent hosts pkg.cloudflareclient.com >/dev/null || true
+
           DIST="$(lsb_release -cs)"
-          FN=""
-          for d in "$DIST" noble jammy; do
-            PKGS="$(curl -fsSL "https://pkg.cloudflareclient.com/dists/$d/main/binary-amd64/Packages" || true)"
-            FN="$(printf '%s\n' "$PKGS" | grep -A12 '^Package: cloudflare-warp$' | grep '^Filename:' | head -1 | awk '{print $2}')"
-            [ -n "$FN" ] && break
+          FNS=""
+          for d in "$DIST" noble jammy focal; do
+            PKGS="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "https://pkg.cloudflareclient.com/dists/$d/main/binary-amd64/Packages" || true)"
+            [ -n "$PKGS" ] || continue
+            FNS="$(printf '%s\n' "$PKGS" | awk '/^Package: cloudflare-warp$/{found=1} found && /^Filename:/{print $2} found && /^$/{exit}')"
+            [ -n "$FNS" ] && break
           done
-          if [ -z "$FN" ]; then
-            echo "::error::cloudflare-warp package not found in the apt repository"
+
+          mkdir -p /tmp/cloudflare-warp-cache
+          CACHE=/tmp/cloudflare-warp-cache/cloudflare-warp.deb
+          got=0
+          for fn in $FNS; do
+            echo "Trying https://pkg.cloudflareclient.com/$fn"
+            if curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o /tmp/cloudflare-warp.deb "https://pkg.cloudflareclient.com/$fn"; then
+              got=1
+              break
+            fi
+          done
+          if [ "$got" -ne 1 ] && [ -f "$CACHE" ]; then
+            echo "::warning::WARP package download failed; using cached package"
+            cp "$CACHE" /tmp/cloudflare-warp.deb
+            got=1
+          fi
+          if [ "$got" -ne 1 ]; then
+            echo "::error::cloudflare-warp package download failed and no cache is available"
             exit 1
           fi
-          echo "Downloading https://pkg.cloudflareclient.com/$FN"
-          curl -fsSL --retry 3 --retry-delay 1 -o /tmp/cloudflare-warp.deb "https://pkg.cloudflareclient.com/$FN"
+          cp /tmp/cloudflare-warp.deb "$CACHE"
+
           sudo apt-get -o Acquire::Retries=3 update -y >/dev/null 2>&1 || true
           if ! sudo dpkg -i /tmp/cloudflare-warp.deb >/dev/null 2>&1; then
             sudo apt-get -o Acquire::Retries=3 install -f -y --fix-missing >/dev/null 2>&1 || true
             sudo dpkg -i /tmp/cloudflare-warp.deb >/dev/null 2>&1 || true
           fi
+          if ! command -v warp-cli >/dev/null 2>&1; then
+            echo "::error::warp-cli is not installed"
+            exit 1
+          fi
+
           sudo systemctl enable warp-svc >/dev/null 2>&1 || true
           sudo systemctl start warp-svc >/dev/null 2>&1 || sudo service warp-svc start >/dev/null 2>&1 || true
           for i in $(seq 1 30); do
             timeout 2 sudo warp-cli --accept-tos status >/dev/null 2>&1 && break
             sleep 1
           done
-          sudo warp-cli --accept-tos registration new
-          sudo warp-cli --accept-tos mode warp+doh
-          sudo warp-cli --accept-tos connect
-          for i in $(seq 1 40); do
-            st="$(timeout 2 sudo warp-cli --accept-tos status 2>&1 || true)"
-            printf '%s' "$st" | grep -qE 'Status update: Connected|warp=on' && break
-            sleep 1
+
+          reg=0
+          for i in 1 2 3; do
+            if sudo warp-cli --accept-tos registration new; then
+              reg=1
+              break
+            fi
+            sleep 2
           done
-          sudo systemctl stop systemd-resolved 2>/dev/null || true
-          sudo systemctl disable systemd-resolved 2>/dev/null || true
-          sudo rm -f /etc/resolv.conf
-          printf '%s\n' 'nameserver 1.1.1.1' 'nameserver 2606:4700:4700::1111' 'nameserver 8.8.8.8' | sudo tee /etc/resolv.conf >/dev/null
+          if [ "$reg" -ne 1 ]; then
+            echo "::error::WARP registration failed"
+            exit 1
+          fi
+
+          sudo warp-cli --accept-tos mode warp+doh
+          sleep $((RANDOM % 45))
+          connected=0
+          for attempt in 1 2 3; do
+            sudo warp-cli --accept-tos connect || true
+            for i in $(seq 1 15); do
+              st="$(timeout 2 sudo warp-cli --accept-tos status 2>&1 || true)"
+              printf '%s' "$st" | grep -qE 'Status update: Connected|warp=on' && { connected=1; break; }
+              sleep 1
+            done
+            [ "$connected" -eq 1 ] && break
+            echo "WARP connect attempt ${attempt} failed; rotating"
+            sudo warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+            sleep 3
+          done
+          if [ "$connected" -ne 1 ]; then
+            echo "::error::WARP did not connect"
+            sudo journalctl -u warp-svc -n 60 --no-pager || true
+            exit 1
+          fi
+
           sudo warp-cli --accept-tos status || true
           echo "WARP_IPV4=$(curl -s4 --max-time 10 https://api.ipify.org || echo '?')"
           trace="$(curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
           printf '%s\n' "$trace" | grep -E 'ip=|warp=|loc=|colo=' || true
           if ! printf '%s' "$trace" | grep -q 'warp=on'; then
-            echo "::error::WARP did not connect"
+            echo "::error::WARP trace did not report warp=on"
             sudo journalctl -u warp-svc -n 60 --no-pager || true
             exit 1
           fi
@@ -98,4 +172,23 @@ jobs:
           PROVIDERS: linkvertise
           MAX_LINKVERTISE: '3'
           LINKVERTISE_WAIT_MIN: '0'
-        run: xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot.log
+
+      - name: Summarize
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK }}
+        run: |
+          {
+            echo '## Linkvertise via WARP'
+            echo '```'
+            grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${WEBHOOK_URL:-}" ]; then
+            text="$(grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null | tail -8 | tr '\n' ' ')"
+            payload="$(jq -n --arg text "$text" '{content:$text}')"
+            curl -fsS --max-time 15 -X POST -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK_URL" || true
+          fi

@@ -612,6 +612,7 @@ async function clickAdCta(target) {
 
 async function earnLinkvertise() {
   let awarded = 0;
+  let consecutiveFailures = 0;
   for (let round = 0; round < MAX_LINKVERTISE; round++) {
     await ensureTokensPage();
     const before = await readProvider('Linkvertise');
@@ -630,7 +631,11 @@ async function earnLinkvertise() {
       const opener = popup || newestPage((p) => p.url().includes('linkvertise.com'));
       if (!opener) {
         console.log('[linkvertise] no Linkvertise tab opened.');
-        break;
+        closeExtraPages(new Set([page]));
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) break;
+        await page.waitForTimeout(2000);
+        continue;
       }
       await opener.waitForLoadState('domcontentloaded').catch(() => {});
       await opener.waitForTimeout(2000);
@@ -687,7 +692,10 @@ async function earnLinkvertise() {
           console.log(`  ${p.url().slice(0, 100)} :: ${t}`);
         }
         closeExtraPages(new Set([page]));
-        break;
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) break;
+        await page.waitForTimeout(2000);
+        continue;
       }
       console.log(`[linkvertise] plans: ${JSON.stringify(plans)}`);
 
@@ -722,14 +730,18 @@ async function earnLinkvertise() {
           if (!ready) {
             console.log('[linkvertise] the wait did not unlock a free option; skipping this link.');
             closeExtraPages(new Set([page]));
+            consecutiveFailures++;
+            if (consecutiveFailures >= 3) break;
             await page.waitForTimeout(1000);
-            break;
+            continue;
           }
         } else {
           console.log(`[linkvertise] no Watch Ads offer right now (wait ${waitMatch ? `${waitMatch[1]}:${waitMatch[2]}` : 'unknown'}); skipping this link.`);
           closeExtraPages(new Set([page]));
+          consecutiveFailures++;
+          if (consecutiveFailures >= 3) break;
           await page.waitForTimeout(1000);
-          break;
+          continue;
         }
       }
 
@@ -995,14 +1007,20 @@ async function earnLinkvertise() {
       console.log(`[linkvertise] after: ${after ? after.text : 'row missing'}`);
       if (after && before && after.done > before.done) {
         awarded++;
+        consecutiveFailures = 0;
         console.log('[linkvertise] awarded.');
       } else {
         console.log('[linkvertise] completion not reflected.');
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) break;
       }
     } catch (error) {
       console.log(`[linkvertise] attempt failed: ${error.message.split('\n')[0]}`);
       closeExtraPages(new Set([page]));
-      break;
+      consecutiveFailures++;
+      if (consecutiveFailures >= 3) break;
+      await page.waitForTimeout(2000);
+      continue;
     }
   }
   return awarded;
