@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/cloudflare-warp-cache
-          key: warp-deb-${{ github.run_id }}
+          key: warp-deb-fallback-v1
           restore-keys: |
             warp-deb-
 
