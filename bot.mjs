@@ -730,18 +730,14 @@ async function earnLinkvertise() {
           if (!ready) {
             console.log('[linkvertise] the wait did not unlock a free option; skipping this link.');
             closeExtraPages(new Set([page]));
-            consecutiveFailures++;
-            if (consecutiveFailures >= 3) break;
             await page.waitForTimeout(1000);
-            continue;
+            break;
           }
         } else {
           console.log(`[linkvertise] no Watch Ads offer right now (wait ${waitMatch ? `${waitMatch[1]}:${waitMatch[2]}` : 'unknown'}); skipping this link.`);
           closeExtraPages(new Set([page]));
-          consecutiveFailures++;
-          if (consecutiveFailures >= 3) break;
           await page.waitForTimeout(1000);
-          continue;
+          break;
         }
       }
 

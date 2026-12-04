@@ -15,7 +15,7 @@ concurrency:
 jobs:
   warp:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -175,6 +175,35 @@ jobs:
         run: |
           set -o pipefail
           xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot.log
+
+          awarded="$(grep -oE 'RESULT linkvertise: [0-9]+' /tmp/bot.log | tail -1 | awk '{print $3}')"
+          row="$(grep -oE '[0-9]+ of [0-9]+ today' /tmp/bot.log | tail -1)"
+          done="$(printf '%s' "$row" | awk '{print $1}')"
+          total="$(printf '%s' "$row" | awk '{print $3}')"
+          remaining=$(( ${total:-0} - ${done:-0} ))
+          echo "linkvertise awarded=${awarded:-?} remaining=${remaining}"
+
+          if [ "${awarded:-0}" -lt 3 ] && [ "$remaining" -gt 0 ] && grep -qE 'no Watch Ads|wait [0-9]+:|completion not reflected' /tmp/bot.log; then
+            echo "Rotating WARP IP and retrying once"
+            old_ip="$(curl -s4 --max-time 10 https://api.ipify.org || true)"
+            sudo warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+            sleep 3
+            sudo warp-cli --accept-tos connect >/dev/null 2>&1 || true
+            sleep 5
+            new_ip="$(curl -s4 --max-time 10 https://api.ipify.org || true)"
+            if [ -n "$old_ip" ] && [ "$old_ip" = "$new_ip" ]; then
+              echo "WARP IP unchanged; re-registering"
+              sudo warp-cli --accept-tos registration new >/dev/null 2>&1 || true
+              sudo warp-cli --accept-tos connect >/dev/null 2>&1 || true
+              sleep 5
+            fi
+            trace="$(curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
+            if ! printf '%s' "$trace" | grep -q 'warp=on'; then
+              echo "::warning::WARP lost after rotation; skipping retry"
+            else
+              MAX_LINKVERTISE=2 xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee -a /tmp/bot.log
+            fi
+          fi
 
       - name: Summarize
         if: always()
