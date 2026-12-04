@@ -588,6 +588,26 @@ async function clickText(target, regex) {
   }, { source: regex.source, flags: regex.flags });
 }
 
+async function clickAdCta(target) {
+  return target.evaluate(() => {
+    const visible = (e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const ignore = /^(get started|privacy policy|gtc|imprint|cookies|back|advertise here|login|sign in|continue|skip ad|view|complete|done|\d+)$/i;
+    const preference = /compare|learn more|start|visit|shop|download|install|try|see more|read more|open|play|watch|offer|claim|buy|subscribe|register|more info|details/i;
+    const buttons = [...document.querySelectorAll('button,a,[role="button"]')]
+      .filter(visible)
+      .map((e) => ({ e, text: (e.innerText || '').trim().replace(/\s+/g, ' ') }))
+      .filter((b) => b.text && b.text.length < 60);
+    const candidate = buttons.find((b) => preference.test(b.text) && !ignore.test(b.text))
+      || buttons.find((b) => !ignore.test(b.text) && b.text.length > 2);
+    if (!candidate) return null;
+    candidate.e.click();
+    return candidate.text;
+  }).catch(() => null);
+}
+
 async function earnLinkvertise() {
   let awarded = 0;
   for (let round = 0; round < MAX_LINKVERTISE; round++) {
@@ -821,6 +841,8 @@ async function earnLinkvertise() {
             return `${t.tagName}.${String(t.className).slice(0, 50)}`;
           }).catch(() => null);
           console.log(`[linkvertise] generic learn-more click: ${generic}`);
+          const adCta = await clickAdCta(flow);
+          console.log(`[linkvertise] ad CTA click: ${adCta}`);
           await flow.waitForTimeout(3000);
         }
         const waitStart = Date.now();
