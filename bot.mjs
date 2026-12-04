@@ -13,6 +13,7 @@ const MAX_LINKVERTISE = Number(process.env.MAX_LINKVERTISE || 10);
 const MAX_ADFOCUS = Number(process.env.MAX_ADFOCUS || 4);
 const MAX_CUTY = Number(process.env.MAX_CUTY || 2);
 const LINKVERTISE_WAIT_MIN = Number(process.env.LINKVERTISE_WAIT_MIN || 65);
+const PROXY_SERVER = process.env.PROXY_SERVER || '';
 
 if (!USER || !PASS) {
   console.error('ERROR: SC_USERNAME and SC_PASSWORD are required.');
@@ -48,6 +49,7 @@ const startedAt = Date.now();
 const browser = await chromium.launch({
   headless: false,
   executablePath: findChrome(),
+  proxy: PROXY_SERVER ? { server: PROXY_SERVER } : undefined,
   args: [
     '--no-sandbox',
     '--disable-dev-shm-usage',

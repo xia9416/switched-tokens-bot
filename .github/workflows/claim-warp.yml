@@ -1,0 +1,91 @@
+name: Linkvertise via WARP
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: switched-token-warp
+  cancel-in-progress: false
+
+jobs:
+  warp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        worker: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Ensure xvfb and a Chrome/Chromium binary
+        run: |
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
+            echo "No Chrome/Chromium binary found" >&2
+            exit 1
+          fi
+
+      - name: Start Cloudflare WARP SOCKS5
+        run: |
+          set -u
+          mkdir -p warp
+          cd warp
+          curl -L -sS -o warp-plus.zip "https://github.com/bepass-org/warp-plus/releases/download/v1.2.6/warp-plus_linux-amd64.zip"
+          unzip -o warp-plus.zip >/dev/null
+          chmod +x warp-plus
+          DIRECT_IP=$(curl -s --max-time 10 https://api.ipify.org || true)
+          echo "direct IP: ${DIRECT_IP:-unknown}"
+          nohup ./warp-plus -b 127.0.0.1:40000 -4 > warp.log 2>&1 &
+          echo $! > warp.pid
+          IP=""
+          for i in $(seq 1 30); do
+            IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:40000 https://api.ipify.org || true)
+            [ -n "$IP" ] && break
+            sleep 2
+          done
+          if [ -z "$IP" ]; then
+            echo "WARP default endpoint failed; trying gool mode"
+            kill "$(cat warp.pid)" 2>/dev/null || true
+            nohup ./warp-plus -b 127.0.0.1:40000 --gool > warp-gool.log 2>&1 &
+            echo $! > warp.pid
+            for i in $(seq 1 30); do
+              IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:40000 https://api.ipify.org || true)
+              [ -n "$IP" ] && break
+              sleep 2
+            done
+          fi
+          echo "warp IP: ${IP:-none}"
+          if [ -n "$IP" ]; then
+            echo "PROXY_SERVER=socks5://127.0.0.1:40000" >> "$GITHUB_ENV"
+            echo "WARP_IP=$IP" >> "$GITHUB_ENV"
+          else
+            echo "WARP unavailable; proceeding without proxy"
+            tail -20 warp.log 2>/dev/null || true
+            tail -20 warp-gool.log 2>/dev/null || true
+          fi
+
+      - name: Claim Linkvertise links
+        env:
+          SC_USERNAME: ${{ secrets.SC_USERNAME }}
+          SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
+          PROVIDERS: linkvertise
+          MAX_LINKVERTISE: '3'
+          LINKVERTISE_WAIT_MIN: '0'
+        run: xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs
