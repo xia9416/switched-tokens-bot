@@ -98,16 +98,50 @@ async function passTurnstile(target = page, attempts = 3) {
   if (token) return token;
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const box = await target.locator('.cf-turnstile').boundingBox().catch(() => null);
+    const iframe = target.locator('.cf-turnstile iframe').first();
+    let box = await iframe.boundingBox().catch(() => null);
     if (box) {
       const x = box.x + 25;
-      const y = box.y + box.height / 2;
+      const y = box.y + 25;
       await target.mouse.click(x, y).catch(() => {});
-      console.log(`Turnstile attempt ${attempt + 1}: clicked checkbox area (${Math.round(x)}, ${Math.round(y)})`);
+      console.log(`Turnstile attempt ${attempt + 1}: clicked iframe checkbox (${Math.round(x)}, ${Math.round(y)})`);
     } else {
-      console.log(`Turnstile attempt ${attempt + 1}: widget not found`);
+      box = await target.locator('.cf-turnstile').boundingBox().catch(() => null);
+      if (box) {
+        const x = box.x + 25;
+        const y = box.y + 25;
+        await target.mouse.click(x, y).catch(() => {});
+        console.log(`Turnstile attempt ${attempt + 1}: clicked widget corner (${Math.round(x)}, ${Math.round(y)})`);
+      } else {
+        console.log(`Turnstile attempt ${attempt + 1}: widget not found`);
+      }
     }
 
+    for (let i = 0; i < 12; i++) {
+      await target.waitForTimeout(1500);
+      token = await turnstileToken(target);
+      if (token) return token;
+    }
+  }
+  const cfFrames = target.frames ? target.frames().filter((f) => /challenges\.cloudflare\.com/i.test(f.url())) : [];
+  for (const frame of cfFrames) {
+    const element = await frame.frameElement().catch(() => null);
+    const box = element ? await element.boundingBox().catch(() => null) : null;
+    if (!box) continue;
+    const x = box.x + 30;
+    const y = box.y + 20;
+    await target.mouse.click(x, y).catch(() => {});
+    console.log(`Turnstile: clicked Cloudflare frame checkbox (${Math.round(x)}, ${Math.round(y)})`);
+    for (let i = 0; i < 12; i++) {
+      await target.waitForTimeout(1500);
+      token = await turnstileToken(target);
+      if (token) return token;
+    }
+  }
+  const robot = target.locator('button:has-text("I am not a robot"), button:has-text("Verify")').first();
+  if (await robot.count().catch(() => 0)) {
+    await robot.click().catch(() => {});
+    console.log('Turnstile: clicked robot button as a fallback');
     for (let i = 0; i < 10; i++) {
       await target.waitForTimeout(1500);
       token = await turnstileToken(target);
@@ -739,6 +773,56 @@ async function earnLinkvertise() {
           await flow.waitForTimeout(1000);
         }
         console.log(`[linkvertise] learn more: ${learnMore}`);
+        if (!learnMore) {
+          const diag = await flow.evaluate(() => {
+            const walk = (root, out = []) => {
+              for (const el of root.querySelectorAll('*')) {
+                out.push(el);
+                if (el.shadowRoot) walk(el.shadowRoot, out);
+              }
+              return out;
+            };
+            const all = walk(document);
+            const matches = all.filter((e) => e.children.length === 0 && /learn more/i.test((e.textContent || '').trim())).slice(0, 5).map((e) => {
+              const r = e.getBoundingClientRect();
+              return { tag: e.tagName, cls: String(e.className).slice(0, 60), role: e.getAttribute('role'), text: (e.textContent || '').trim().slice(0, 60), html: e.outerHTML.slice(0, 220), x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+            });
+            return {
+              matches,
+              iframes: [...document.querySelectorAll('iframe')].map((e) => {
+                const r = e.getBoundingClientRect();
+                return { src: e.src.slice(0, 140), x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+              }),
+              text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 300),
+            };
+          }).catch((e) => ({ error: e.message }));
+          console.log('[linkvertise] learn-more diag:', JSON.stringify(diag).slice(0, 1800));
+          for (const frame of flow.frames()) {
+            if (frame === flow.mainFrame()) continue;
+            console.log(`[linkvertise] frame: ${frame.url().slice(0, 140)}`);
+          }
+          const generic = await flow.evaluate(() => {
+            const walk = (root, out = []) => {
+              for (const el of root.querySelectorAll('*')) {
+                out.push(el);
+                if (el.shadowRoot) walk(el.shadowRoot, out);
+              }
+              return out;
+            };
+            const leaf = walk(document).find((e) => e.children.length === 0 && /^learn more$/i.test((e.textContent || '').trim()));
+            if (!leaf) return null;
+            let t = leaf;
+            for (let i = 0; i < 8 && t; i++) {
+              if (t.tagName === 'BUTTON' || t.tagName === 'A' || t.getAttribute('role') === 'button' || getComputedStyle(t).cursor === 'pointer') break;
+              t = t.parentElement;
+            }
+            if (!t) return null;
+            t.click();
+            return `${t.tagName}.${String(t.className).slice(0, 50)}`;
+          }).catch(() => null);
+          console.log(`[linkvertise] generic learn-more click: ${generic}`);
+          await flow.waitForTimeout(3000);
+        }
         const waitStart = Date.now();
         let advanced = false;
         while (Date.now() - waitStart < 130000) {
