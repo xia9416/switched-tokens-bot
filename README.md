@@ -1,6 +1,6 @@
 # switched-tokens-bot
 
-Claims the **Daily streak** Cloud Token and completes the sponsored-link tasks (Linkvertise, Cuty, AdFoc.us) on https://panel.switched.cloud/tokens once per run.
+Claims the **Daily streak** Cloud Token and completes the sponsored-link tasks (Linkvertise, Cuty, AdFoc.us) on https://panel.switched.cloud/tokens. The daily workflow handles streak/AdFoc.us/Cuty; the WARP workflow handles Linkvertise with parallel workers for speed.
 
 ## How it works
 
@@ -26,8 +26,9 @@ Credentials are read from the environment and never written to disk or logs.
 
 ## Schedule
 
-`.github/workflows/claim.yml` runs at `00:07` and `12:07` UTC every day, plus manual `workflow_dispatch`.
-Two runs per day cover the daily reset regardless of the account's timezone. Edit the `cron` entries to change the timing.
+- `.github/workflows/claim.yml` runs at `00:07` and `12:07` UTC: Daily streak, AdFoc.us and Cuty.
+- `.github/workflows/claim-warp.yml` runs every two hours at `:37`: four parallel Linkvertise workers behind the official Cloudflare WARP client. Each runner gets a WARP egress IP, so workers can bypass the per-visitor Linkvertise wait. With fresh WARP IPs this filled the last five links in about 15 minutes.
+- Both workflows also support manual `workflow_dispatch`. Edit the `cron` entries to change the timing.
 
 ## Reliability
 
@@ -36,6 +37,7 @@ Two runs per day cover the daily reset regardless of the account's timezone. Edi
 - Ad providers are processed independently: one provider failing does not stop the others.
 - Linkvertise has per-link "action walls". The bot handles the `Watch Ads` wall, the resumed-in-progress wall, and the `Wait` wall (by waiting for the timer to unlock the ads option). Ad CTAs vary by advertiser (`Learn more`, `Compare VPNs`, ...), so the bot detects and clicks the visible ad CTA instead of relying on one label.
 - Cuty's inline Turnstile widget can be taller than its visible checkbox; the bot clicks the Cloudflare challenge frame directly, which is more reliable than guessing the container center.
+- The WARP workflow installs the official Cloudflare WARP client from the apt repository (package version resolved dynamically), connects with `warp+doh`, and verifies `warp=on` before running. Four workers run in parallel; duplicate WARP IPs can still hit the 60-minute Linkvertise wait, in which case that worker skips and the next two-hour run retries.
 - The run is idempotent, so a duplicate or delayed scheduled run is harmless.
 - Missing credentials fail before the browser starts. Failures save a screenshot on the runner and exit non-zero with a clear message; screenshots are not uploaded because the repository is public.
 

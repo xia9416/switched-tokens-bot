@@ -16,24 +16,7 @@ concurrency:
 jobs:
   claim:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        include:
-          - worker: main
-            providers: streak,adfocus,cuty,linkvertise
-            max_linkvertise: '4'
-          - worker: lv2
-            providers: linkvertise
-            max_linkvertise: '3'
-          - worker: lv3
-            providers: linkvertise
-            max_linkvertise: '3'
-          - worker: lv4
-            providers: linkvertise
-            max_linkvertise: '3'
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -55,13 +38,11 @@ jobs:
             exit 1
           fi
 
-      - name: Claim daily tokens (${{ matrix.worker }})
+      - name: Claim daily tokens
         env:
           SC_USERNAME: ${{ secrets.SC_USERNAME }}
           SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
-          PROVIDERS: ${{ matrix.providers }}
-          MAX_LINKVERTISE: ${{ matrix.max_linkvertise }}
+          PROVIDERS: streak,adfocus,cuty
           MAX_ADFOCUS: '4'
           MAX_CUTY: '2'
-          LINKVERTISE_WAIT_MIN: '65'
         run: xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs
