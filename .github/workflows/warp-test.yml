@@ -1,0 +1,34 @@
+name: WARP connectivity test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Cloudflare WARP
+        run: |
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update
+          sudo apt-get install -y cloudflare-warp
+
+      - name: Connect and test
+        run: |
+          set -x
+          sudo systemctl start warp-svc || true
+          sleep 3
+          sudo warp-cli --accept-tos registration new || true
+          sudo warp-cli --accept-tos mode proxy || true
+          sudo warp-cli --accept-tos proxy port 40000 || true
+          sudo warp-cli --accept-tos connect || true
+          sleep 10
+          sudo warp-cli --accept-tos status || true
+          echo "direct=$(curl -s --max-time 10 https://api.ipify.org || true)"
+          echo "warp=$(curl -s --max-time 15 -x socks5h://127.0.0.1:40000 https://api.ipify.org || true)"
+          sudo journalctl -u warp-svc --no-pager | tail -50 || true
