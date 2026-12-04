@@ -42,43 +42,43 @@ jobs:
             exit 1
           fi
 
-      - name: Start Cloudflare WARP SOCKS5
+      - name: Setup official Cloudflare WARP
         run: |
-          set -u
-          mkdir -p warp
-          cd warp
-          curl -L -sS -o warp-plus.zip "https://github.com/bepass-org/warp-plus/releases/download/v1.2.6/warp-plus_linux-amd64.zip"
-          unzip -o warp-plus.zip >/dev/null
-          chmod +x warp-plus
-          DIRECT_IP=$(curl -s --max-time 10 https://api.ipify.org || true)
-          echo "direct IP: ${DIRECT_IP:-unknown}"
-          nohup ./warp-plus -b 127.0.0.1:40000 -4 > warp.log 2>&1 &
-          echo $! > warp.pid
-          IP=""
-          for i in $(seq 1 30); do
-            IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:40000 https://api.ipify.org || true)
-            [ -n "$IP" ] && break
-            sleep 2
-          done
-          if [ -z "$IP" ]; then
-            echo "WARP default endpoint failed; trying gool mode"
-            kill "$(cat warp.pid)" 2>/dev/null || true
-            nohup ./warp-plus -b 127.0.0.1:40000 --gool > warp-gool.log 2>&1 &
-            echo $! > warp.pid
-            for i in $(seq 1 30); do
-              IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:40000 https://api.ipify.org || true)
-              [ -n "$IP" ] && break
-              sleep 2
-            done
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 1 \
+            -o /tmp/cloudflare-warp.deb \
+            https://pkg.cloudflareclient.com/pool/noble/main/c/cloudflare-warp/cloudflare-warp_2026.8.2115.0_amd64.deb
+          sudo apt-get -o Acquire::Retries=3 update -y >/dev/null 2>&1 || true
+          if ! sudo dpkg -i /tmp/cloudflare-warp.deb >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 install -f -y --fix-missing >/dev/null 2>&1 || true
+            sudo dpkg -i /tmp/cloudflare-warp.deb >/dev/null 2>&1 || true
           fi
-          echo "warp IP: ${IP:-none}"
-          if [ -n "$IP" ]; then
-            echo "PROXY_SERVER=socks5://127.0.0.1:40000" >> "$GITHUB_ENV"
-            echo "WARP_IP=$IP" >> "$GITHUB_ENV"
-          else
-            echo "WARP unavailable; proceeding without proxy"
-            tail -20 warp.log 2>/dev/null || true
-            tail -20 warp-gool.log 2>/dev/null || true
+          sudo systemctl enable warp-svc >/dev/null 2>&1 || true
+          sudo systemctl start warp-svc >/dev/null 2>&1 || sudo service warp-svc start >/dev/null 2>&1 || true
+          for i in $(seq 1 30); do
+            timeout 2 sudo warp-cli --accept-tos status >/dev/null 2>&1 && break
+            sleep 1
+          done
+          sudo warp-cli --accept-tos registration new
+          sudo warp-cli --accept-tos mode warp+doh
+          sudo warp-cli --accept-tos connect
+          for i in $(seq 1 40); do
+            st="$(timeout 2 sudo warp-cli --accept-tos status 2>&1 || true)"
+            printf '%s' "$st" | grep -qE 'Status update: Connected|warp=on' && break
+            sleep 1
+          done
+          sudo systemctl stop systemd-resolved 2>/dev/null || true
+          sudo systemctl disable systemd-resolved 2>/dev/null || true
+          sudo rm -f /etc/resolv.conf
+          printf '%s\n' 'nameserver 1.1.1.1' 'nameserver 2606:4700:4700::1111' 'nameserver 8.8.8.8' | sudo tee /etc/resolv.conf >/dev/null
+          sudo warp-cli --accept-tos status || true
+          echo "WARP_IPV4=$(curl -s4 --max-time 10 https://api.ipify.org || echo '?')"
+          trace="$(curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
+          printf '%s\n' "$trace" | grep -E 'ip=|warp=|loc=|colo=' || true
+          if ! printf '%s' "$trace" | grep -q 'warp=on'; then
+            echo "::error::WARP did not connect"
+            sudo journalctl -u warp-svc -n 60 --no-pager || true
+            exit 1
           fi
 
       - name: Claim Linkvertise links
