@@ -71,7 +71,7 @@ jobs:
           MAX_ADFOCUS: '4'
         run: |
           set -o pipefail
-          row="$(grep -E '\[adfocus\] (round|after):' /tmp/bot-main.log | grep -oE '[0-9]+ of [0-9]+ today' | tail -1)"
+          row="$(grep -E '\[adfocus\] (round|after)' /tmp/bot-main.log 2>/dev/null | grep -oE '[0-9]+ of [0-9]+ today' | tail -1 || true)"
           done="$(printf '%s' "$row" | awk '{print $1}')"
           total="$(printf '%s' "$row" | awk '{print $3}')"
           echo "adfocus progress: ${done:-?}/${total:-?}"
@@ -285,10 +285,10 @@ jobs:
             echo "::endgroup::"
             cat "$log" >> /tmp/bot.log
 
-            row="$(grep -E '\[linkvertise\] (round|after):' "$log" | grep -oE '[0-9]+ of [0-9]+ today' | tail -1)"
+            row="$(grep -E '\[linkvertise\] (round|after)' "$log" 2>/dev/null | grep -oE '[0-9]+ of [0-9]+ today' | tail -1 || true)"
             done="$(printf '%s' "$row" | awk '{print $1}')"
             total="$(printf '%s' "$row" | awk '{print $3}')"
-            awarded="$(grep -oE 'RESULT linkvertise: [0-9]+' "$log" | tail -1 | awk '{print $3}')"
+            awarded="$(grep -oE 'RESULT linkvertise: [0-9]+' "$log" 2>/dev/null | tail -1 | awk '{print $3}' || true)"
             if [ -z "$total" ] || [ "$total" -eq 0 ]; then
               echo "no Linkvertise quota row; stopping"
               break
