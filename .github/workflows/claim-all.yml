@@ -1,9 +1,10 @@
-name: Linkvertise via WARP
+name: Daily claim (all providers)
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '37 */2 * * *'
+    - cron: '12 0 * * *'
+    - cron: '12 12 * * *'
 
 permissions:
   contents: read
@@ -13,14 +14,102 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  warp:
+  main:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        continue-on-error: true
+        with:
+          chrome-version: stable
+
+      - name: Export Chrome path
+        run: |
+          if [ -n "${{ steps.chrome.outputs.chrome-path }}" ]; then
+            echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ensure xvfb
+        run: |
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          if [ -z "${CHROME_PATH:-}" ] && ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
+            echo "No Chrome/Chromium binary found" >&2
+            exit 1
+          fi
+
+      - name: Claim streak, Cuty and AdFoc.us
+        env:
+          SC_USERNAME: ${{ secrets.SC_USERNAME }}
+          SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
+          PROVIDERS: streak,cuty,adfocus
+          MAX_CUTY: '2'
+          MAX_ADFOCUS: '4'
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot-main.log
+          cat /tmp/bot-main.log >> /tmp/bot.log
+
+      - name: Retry AdFoc.us once if incomplete
+        env:
+          SC_USERNAME: ${{ secrets.SC_USERNAME }}
+          SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
+          PROVIDERS: adfocus
+          MAX_ADFOCUS: '4'
+        run: |
+          set -o pipefail
+          row="$(grep -E '\[adfocus\] (round|after):' /tmp/bot-main.log | grep -oE '[0-9]+ of [0-9]+ today' | tail -1)"
+          done="$(printf '%s' "$row" | awk '{print $1}')"
+          total="$(printf '%s' "$row" | awk '{print $3}')"
+          echo "adfocus progress: ${done:-?}/${total:-?}"
+          if [ -n "$total" ] && [ "$total" -gt 0 ] && [ "${done:-0}" -lt "$total" ]; then
+            sleep 90
+            xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot-adfocus-retry.log
+            cat /tmp/bot-adfocus-retry.log >> /tmp/bot.log
+          else
+            echo "AdFoc.us already complete; skipping retry"
+          fi
+
+      - name: Summarize
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK }}
+        run: |
+          {
+            echo '## Daily claim - main'
+            echo '```'
+            grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${WEBHOOK_URL:-}" ]; then
+            text="$(grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null | tail -8 | tr '\n' ' ')"
+            payload="$(jq -n --arg text "$text" '{content:$text}')"
+            curl -fsS --max-time 15 -X POST -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK_URL" || true
+          fi
+
+  warp:
+    needs: main
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 8
       matrix:
-        worker: [1, 2, 3, 4]
+        worker: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
 
@@ -165,45 +254,74 @@ jobs:
             exit 1
           fi
 
+      - name: Claim remaining AdFoc.us on this WARP IP
+        if: matrix.worker == 1 || matrix.worker == 2
+        continue-on-error: true
+        env:
+          SC_USERNAME: ${{ secrets.SC_USERNAME }}
+          SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
+          PROVIDERS: adfocus
+          MAX_ADFOCUS: '4'
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee "/tmp/bot-adfocus-${GITHUB_RUN_ATTEMPT}-${{ matrix.worker }}.log"
+          cat "/tmp/bot-adfocus-${GITHUB_RUN_ATTEMPT}-${{ matrix.worker }}.log" >> /tmp/bot.log
+
       - name: Claim Linkvertise links
         env:
           SC_USERNAME: ${{ secrets.SC_USERNAME }}
           SC_PASSWORD: ${{ secrets.SC_PASSWORD }}
           PROVIDERS: linkvertise
-          MAX_LINKVERTISE: '3'
+          MAX_LINKVERTISE: '2'
           LINKVERTISE_WAIT_MIN: '0'
         run: |
           set -o pipefail
-          xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee /tmp/bot.log
+          attempt=0
+          while [ "$attempt" -lt 3 ]; do
+            attempt=$((attempt + 1))
+            log="/tmp/bot-lv-${GITHUB_RUN_ATTEMPT}-${{ matrix.worker }}-${attempt}.log"
+            echo "::group::Linkvertise attempt ${attempt}"
+            MAX_LINKVERTISE=2 xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee "$log"
+            echo "::endgroup::"
+            cat "$log" >> /tmp/bot.log
 
-          awarded="$(grep -oE 'RESULT linkvertise: [0-9]+' /tmp/bot.log | tail -1 | awk '{print $3}')"
-          row="$(grep -oE '[0-9]+ of [0-9]+ today' /tmp/bot.log | tail -1)"
-          done="$(printf '%s' "$row" | awk '{print $1}')"
-          total="$(printf '%s' "$row" | awk '{print $3}')"
-          remaining=$(( ${total:-0} - ${done:-0} ))
-          echo "linkvertise awarded=${awarded:-?} remaining=${remaining}"
+            row="$(grep -E '\[linkvertise\] (round|after):' "$log" | grep -oE '[0-9]+ of [0-9]+ today' | tail -1)"
+            done="$(printf '%s' "$row" | awk '{print $1}')"
+            total="$(printf '%s' "$row" | awk '{print $3}')"
+            awarded="$(grep -oE 'RESULT linkvertise: [0-9]+' "$log" | tail -1 | awk '{print $3}')"
+            if [ -z "$total" ] || [ "$total" -eq 0 ]; then
+              echo "no Linkvertise quota row; stopping"
+              break
+            fi
+            remaining=$((total - done))
+            echo "attempt=${attempt} awarded=${awarded:-?} progress=${done}/${total} remaining=${remaining}"
+            if [ "$remaining" -le 0 ]; then
+              echo "daily Linkvertise quota complete"
+              break
+            fi
+            if ! grep -qE 'no Watch Ads|wait [0-9]+:|completion not reflected' "$log"; then
+              echo "no wait wall detected; stopping"
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              break
+            fi
 
-          if [ "${awarded:-0}" -lt 3 ] && [ "$remaining" -gt 0 ] && grep -qE 'no Watch Ads|wait [0-9]+:|completion not reflected' /tmp/bot.log; then
-            echo "Rotating WARP IP and retrying once"
+            echo "Rotating WARP IP for attempt $((attempt + 1))"
             old_ip="$(curl -s4 --max-time 10 https://api.ipify.org || true)"
             sudo warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
             sleep 3
+            sudo warp-cli --accept-tos registration new >/dev/null 2>&1 || true
             sudo warp-cli --accept-tos connect >/dev/null 2>&1 || true
-            sleep 5
+            sleep 6
             new_ip="$(curl -s4 --max-time 10 https://api.ipify.org || true)"
-            if [ -n "$old_ip" ] && [ "$old_ip" = "$new_ip" ]; then
-              echo "WARP IP unchanged; re-registering"
-              sudo warp-cli --accept-tos registration new >/dev/null 2>&1 || true
-              sudo warp-cli --accept-tos connect >/dev/null 2>&1 || true
-              sleep 5
-            fi
+            echo "WARP IP ${old_ip:-?} -> ${new_ip:-?}"
             trace="$(curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
             if ! printf '%s' "$trace" | grep -q 'warp=on'; then
-              echo "::warning::WARP lost after rotation; skipping retry"
-            else
-              MAX_LINKVERTISE=2 xvfb-run -a -s "-screen 0 1440x900x24" node bot.mjs 2>&1 | tee -a /tmp/bot.log
+              echo "::warning::WARP lost after rotation; stopping"
+              break
             fi
-          fi
+          done
 
       - name: Summarize
         if: always()
@@ -211,9 +329,9 @@ jobs:
           WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK }}
         run: |
           {
-            echo '## Linkvertise via WARP'
+            echo "## WARP worker ${{ matrix.worker }}"
             echo '```'
-            grep -E 'RESULT|FINAL|ERROR' /tmp/bot.log 2>/dev/null || true
+            grep -E 'RESULT|FINAL|ERROR|WARP_IPV4' /tmp/bot.log 2>/dev/null | tail -20 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "${WEBHOOK_URL:-}" ]; then

@@ -1,6 +1,6 @@
 # switched-tokens-bot
 
-Claims the **Daily streak** Cloud Token and completes the sponsored-link tasks (Linkvertise, Cuty, AdFoc.us) on https://panel.switched.cloud/tokens. The daily workflow handles streak/AdFoc.us/Cuty; the WARP workflow handles Linkvertise with parallel workers for speed.
+Claims the **Daily streak** Cloud Token and completes the sponsored-link tasks (Linkvertise, Cuty, AdFoc.us) on https://panel.switched.cloud/tokens. One workflow run does everything: a main job claims streak/Cuty/AdFoc.us, then eight parallel WARP workers finish Linkvertise and pick up any remaining AdFoc.us quota.
 
 ## How it works
 
@@ -27,10 +27,10 @@ Credentials are read from the environment and never written to disk or logs.
 
 ## Schedule
 
-- `.github/workflows/claim.yml` runs at `00:07` and `12:07` UTC: Daily streak, AdFoc.us and Cuty.
-- `.github/workflows/claim-warp.yml` runs every two hours at `:37`: four parallel Linkvertise workers behind the official Cloudflare WARP client. Each runner gets a WARP egress IP, so workers can bypass the per-visitor Linkvertise wait. With fresh WARP IPs this filled the last five links in about 15 minutes.
+- `.github/workflows/claim-all.yml` runs at `00:12` and `12:12` UTC. Each run first claims the Daily streak, Cuty and AdFoc.us, then starts eight parallel Linkvertise workers behind the official Cloudflare WARP client. The second time is only a fallback; the run is idempotent and exits early when the daily quota is already full.
+- Each WARP worker claims up to two Linkvertise links per attempt and can rotate to a new WARP IP up to two more times, so one run covers the per-visitor Linkvertise wait without manual re-triggering. Workers 1 and 2 also retry AdFoc.us on a fresh WARP IP, because AdFoc.us appears to allow only about two links per egress IP per day.
 - `.github/workflows/keepalive.yml` touches `.github/keepalive` weekly. The commit keeps GitHub from disabling scheduled workflows after 60 days of repository inactivity. GitHub schedules remain best-effort, so they can still be delayed or dropped.
-- Both workflows also support manual `workflow_dispatch`. Edit the `cron` entries to change the timing.
+- The workflow also supports manual `workflow_dispatch`. Edit the `cron` entries to change the timing.
 
 ## Reliability
 
@@ -39,11 +39,10 @@ Credentials are read from the environment and never written to disk or logs.
 - Ad providers are processed independently: one provider failing does not stop the others.
 - Linkvertise has per-link "action walls". The bot handles the `Watch Ads` wall, the resumed-in-progress wall, and the `Wait` wall (by waiting for the timer to unlock the ads option). Ad CTAs vary by advertiser (`Learn more`, `Compare VPNs`, ...), so the bot detects and clicks the visible ad CTA instead of relying on one label.
 - Cuty's inline Turnstile widget can be taller than its visible checkbox; the bot clicks the Cloudflare challenge frame directly, which is more reliable than guessing the container center.
-- The WARP workflow fixes DNS (`1.1.1.1`, `8.8.8.8`) before downloading the client, resolves every package version from the apt repository, falls back to a cached `.deb` when the repository is unavailable, retries registration/connect, staggers workers, and verifies `warp=on` before running. When a worker earns fewer than three links and quota remains, it rotates WARP and retries once. Duplicate WARP IPs can still hit the 60-minute Linkvertise wait; if the retry also fails, the worker skips and the next two-hour run tries again.
+- The WARP job fixes DNS (`1.1.1.1`, `8.8.8.8`) before downloading the client, resolves every package version from the apt repository, falls back to a cached `.deb` when the repository is unavailable, retries registration/connect, staggers workers, and verifies `warp=on` before running. When a worker earns fewer than two links, quota remains, and the log shows a wait or unreflected completion, it rotates WARP and retries, up to three attempts. Duplicate WARP IPs can still hit the 60-minute Linkvertise wait; the run is best-effort and the next scheduled run tops up.
 - Chrome is provisioned by `browser-actions/setup-chrome`; the runner's preinstalled Chrome is the fallback.
-- Linkvertise wait-only links end that worker so the workflow can rotate WARP; transient link errors are retried and up to three consecutive failures end the worker. When a worker earns fewer than three links while quota remains, the WARP step rotates the IP and retries once.
 - The bot writes the `RESULT`/`FINAL` summary to the Actions job summary. If `NOTIFY_WEBHOOK` is set, the same summary is posted to the webhook.
-- The `claim-warp` and `claim` workflows share the `switched-token-account` concurrency group, so they never mutate the account at the same time.
+- All jobs share the `switched-token-account` concurrency group, so a run never mutates the account at the same time as another run.
 - The run is idempotent, so a duplicate or delayed scheduled run is harmless.
 - Missing credentials fail before the browser starts. Failures save a screenshot on the runner and exit non-zero with a clear message; screenshots are not uploaded because the repository is public.
 
