@@ -160,7 +160,7 @@ jobs:
           sudo systemctl stop systemd-resolved 2>/dev/null || true
           sudo systemctl disable systemd-resolved 2>/dev/null || true
           sudo rm -f /etc/resolv.conf
-          printf '%s\n' 'nameserver 1.1.1.1' 'nameserver 2606:4700:4700::1111' 'nameserver 8.8.8.8' | sudo tee /etc/resolv.conf >/dev/null
+          printf '%s\n' 'nameserver 1.1.1.1' 'nameserver 8.8.8.8' 'nameserver 2606:4700:4700::1111' 'nameserver 2606:4700:4700::1001' | sudo tee /etc/resolv.conf >/dev/null
           getent hosts pkg.cloudflareclient.com >/dev/null || true
 
           DIST="$(lsb_release -cs)"
@@ -246,6 +246,17 @@ jobs:
 
           sudo warp-cli --accept-tos status || true
           echo "WARP_IPV4=$(curl -s4 --max-time 10 https://api.ipify.org || echo '?')"
+          echo "WARP_IPV6=$(curl -6 -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace | awk -F= '/^ip=/{print $2}' || true)"
+          echo "== resolv.conf =="
+          grep -E '^nameserver' /etc/resolv.conf || true
+          echo "== WARP resolver =="
+          sudo warp-cli --accept-tos settings | grep -iE 'Resolve via|IPv6' || true
+          v6trace="$(curl -6 -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
+          if printf '%s' "$v6trace" | grep -q 'warp=on'; then
+            echo "IPv6 egress: on"
+          else
+            echo "::warning::IPv6 egress not confirmed; IPv4 remains available"
+          fi
           trace="$(curl -s --max-time 10 https://www.cloudflare.com/cdn-cgi/trace || true)"
           printf '%s\n' "$trace" | grep -E 'ip=|warp=|loc=|colo=' || true
           if ! printf '%s' "$trace" | grep -q 'warp=on'; then
